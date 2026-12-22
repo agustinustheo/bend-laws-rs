@@ -14,11 +14,36 @@
 //! Keep `Machine::check` cheap for Kani: return fixed messages
 //! (`Err("balance over the cap".into())`), not `format!` of state values.
 //! Kani has to model the formatter on symbolic values, which can fail to
-//! finish. The trace in Kani's counterexample shows the values anyway.
+//! finish. To see the values of a failing run, ask Kani for them:
+//! `cargo kani -Z concrete-playback --concrete-playback=print`.
 //!
 //! A passing harness is a proof within its bound, by Kani's model of Rust. It
 //! is not a proof for unbounded inputs, except for [`prove_inductive`], whose
 //! conclusion holds for every trace length.
+//!
+//! What a pass assumes:
+//! - Every value is reachable through `kani::any()`. A derived `Arbitrary`
+//!   covers every value; a hand-written one that covers fewer weakens the
+//!   proof, and one that never satisfies `check` makes [`prove_inductive`]
+//!   pass vacuously.
+//! - [`any_bend`] builds values with `map_layer` and `embed`, so it covers
+//!   every value only if those are correct. A `map_layer` or `embed` that
+//!   rewrites a field also removes the inputs that would expose it, and the
+//!   laws pass on what is left. `bend_laws!` therefore also checks
+//!   `map_layer_identity` (on an arbitrary `Layer<u8>`) and `project_embed`
+//!   (on [`any_layer`]), whose inputs are not built that way.
+//! - The type has a non-recursive variant. Otherwise no finite value exists,
+//!   [`any_bend`] prunes every path, and the harness passes vacuously.
+//!
+//! To check that a harness is not vacuous, add
+//! `kani::cover!(condition)` for a case it should reach; Kani reports
+//! whether the condition is satisfiable. An unsatisfiable cover is reported
+//! but does not fail the harness. [`prove_bounded`] and [`prove_inductive`]
+//! include one for "some action is accepted".
+//!
+//! `#[kani::should_panic]` passes on any panic, including an overflow inside
+//! `step`. When you use it to show a bug exists, check once without it that
+//! the failing check is the invariant.
 
 use crate::Bend;
 use crate::explore::Machine;
@@ -36,6 +61,9 @@ use crate::explore::Machine;
 ///
 /// A harness calling this needs `#[kani::unwind(n)]` with `n > max_depth`,
 /// because folding the value recurses once per level.
+///
+/// If no variant of `T` is free of recursive fields, there is no value to
+/// produce and every path is pruned, so the harness passes vacuously.
 pub fn any_bend<T: Bend>(max_depth: u32) -> T
 where
     T::Layer<()>: ::kani::Arbitrary,
@@ -47,6 +75,21 @@ where
             ::kani::assume(left > 0);
             left - 1
         })
+    })
+}
+
+/// One symbolic layer of `T` whose children are [`any_bend`] values at most
+/// `max_depth - 1` deep, so the value it describes is at most `max_depth`
+/// deep. The layer itself is not built with `map_layer` or `embed`'s output,
+/// so laws checked on it are not hidden by a bug in them.
+pub fn any_layer<T: Bend>(max_depth: u32) -> T::Layer<T>
+where
+    T::Layer<()>: ::kani::Arbitrary,
+{
+    let layer: T::Layer<()> = ::kani::any();
+    T::map_layer(layer, |()| {
+        ::kani::assume(max_depth > 0);
+        any_bend::<T>(max_depth - 1)
     })
 }
 
@@ -71,6 +114,7 @@ where
     for _ in 0..depth {
         let action: M::Action = ::kani::any();
         if let Some(next) = m.step(&state, &action) {
+            ::kani::cover!(true, "some action is accepted");
             state = next;
             assert!(
                 m.check(&state).is_ok(),
@@ -84,9 +128,14 @@ where
 /// *any* action keeps it. By induction it then holds after any number of
 /// steps, with no depth bound.
 ///
+/// "Any" means every value `kani::any()` produces, so the `Arbitrary` impls
+/// of `State` and `Action` must cover every value (a derived one does). A
+/// machine that rejects every action passes trivially; the cover
+/// "some action is accepted" shows whether that happened.
+///
 /// A failure does not always mean a reachable bug: the invariant may be too
 /// weak to imply itself (it admits an unreachable state from which a step
-/// breaks it). Kani's counterexample shows the state; strengthen `m.check`
+/// breaks it). Kani's concrete playback shows the state; strengthen `m.check`
 /// to rule it out, or use [`prove_bounded`] to see whether it is reachable.
 pub fn prove_inductive<M: Machine>(m: &M)
 where
@@ -101,6 +150,7 @@ where
     ::kani::assume(m.check(&state).is_ok());
     let action: M::Action = ::kani::any();
     if let Some(next) = m.step(&state, &action) {
+        ::kani::cover!(true, "some action is accepted");
         assert!(m.check(&next).is_ok(), "the invariant is not inductive");
     }
 }

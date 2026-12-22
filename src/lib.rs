@@ -263,6 +263,25 @@ pub mod laws {
         assert_eq!(T::map_layer(l.clone(), |c| c), l, "map(id) != id");
     }
 
+    /// Functor identity on any layer, not one taken from a value:
+    /// `map_layer(l, id) = l`. With distinct child values, this also catches
+    /// a `map_layer` that drops, swaps or duplicates children.
+    pub fn map_layer_identity<T: Bend, A>(l: T::Layer<A>)
+    where
+        T::Layer<A>: Clone + PartialEq + Debug,
+    {
+        assert_eq!(T::map_layer(l.clone(), |c| c), l, "map(id) != id");
+    }
+
+    /// `project . embed = id`: putting a layer on and peeling it off gives it
+    /// back. The other half of [`iso`].
+    pub fn project_embed<T: Bend>(l: T::Layer<T>)
+    where
+        T::Layer<T>: Clone + PartialEq + Debug,
+    {
+        assert_eq!(T::embed(l.clone()).project(), l, "project . embed != id");
+    }
+
     /// Cancellation / deforestation: `fold(bend(seed)) = hylo(seed)`.
     pub fn hylo_fusion<T: Bend, S: Clone, A: PartialEq + Debug>(
         seed: S,
@@ -306,14 +325,29 @@ pub mod laws {
 /// bend_laws! { tree_laws for Tree<u32>, samples = [grow(0), grow(3)] }
 /// ```
 ///
-/// With `kani_depth = N`, it also generates a Kani proof harness per law
-/// (`cargo kani --tests`), checked on every value up to `N` levels deep
-/// (see [`proof::any_bend`](crate::proof)). The type's `Layer` must implement
-/// `kani::Arbitrary`, e.g. with `#[cfg_attr(kani, derive(kani::Arbitrary))]`
-/// on the `bend_type!`.
+/// With `kani_depth = N`, it also generates a `project_embed` test and a Kani
+/// proof harness per law (`cargo kani --tests`), checked on every value up to
+/// `N` levels deep (see `proof::any_bend`, available under `cargo kani`). Two
+/// extra harnesses, `map_layer_identity` and `project_embed`, check
+/// `map_layer` and `embed` on inputs not built with them. The type's `Layer`
+/// must implement `kani::Arbitrary`, e.g. with
+/// `#[cfg_attr(kani, derive(kani::Arbitrary))]` on the `bend_type!`.
+///
+/// `N` is matched as a token: a wrapper macro forwarding it should capture it
+/// as `$d:tt`, not `$d:literal`.
 ///
 /// ```ignore
 /// bend_laws! { tree_laws for Tree<u32>, samples = [grow(0), grow(3)], kani_depth = 3 }
+/// ```
+///
+/// `N` is a literal from 0 to 6, and each harness gets
+/// `#[kani::unwind(N + 2)]`. That bound applies to every loop in the harness,
+/// so if comparing or cloning a field loops (an array, a `Vec`), set it
+/// yourself with `kani_unwind`; `N` may then be any literal. Comparing a
+/// `[u32; 8]` compares 32 bytes in a loop, so it needs more than 32:
+///
+/// ```ignore
+/// bend_laws! { t for Tree<[u32; 8]>, samples = [..], kani_depth = 1, kani_unwind = 40 }
 /// ```
 #[macro_export]
 macro_rules! bend_laws {
@@ -327,14 +361,21 @@ macro_rules! bend_laws {
             #[test] fn functor_identity() { $( $crate::laws::functor_identity::<$ty>($s); )* }
         }
     };
-    ($m:ident for $ty:ty, samples = [$($s:expr),* $(,)?], kani_depth = $d:tt $(,)?) => {
+    ($m:ident for $ty:ty, samples = [$($s:expr),* $(,)?],
+        kani_depth = $d:tt $(, kani_unwind = $u:literal)? $(,)?) => {
         #[allow(unused_imports)]
         mod $m {
             use super::*;
 
+            // Reject a bad depth in every build, not only under `cargo kani`.
+            $crate::__kani_unwind! { [$d] [$($u)?] }
+
             #[cfg(test)] #[test] fn reflection() { $( $crate::laws::reflection::<$ty>(&$s); )* }
             #[cfg(test)] #[test] fn iso() { $( $crate::laws::iso::<$ty>(&$s); )* }
             #[cfg(test)] #[test] fn functor_identity() { $( $crate::laws::functor_identity::<$ty>($s); )* }
+            #[cfg(test)] #[test] fn project_embed() {
+                $( $crate::laws::project_embed::<$ty>($crate::Bend::project($s)); )*
+            }
 
             // The same laws, for every value up to the depth bound. Expands
             // to nothing outside `cargo kani`.
@@ -343,24 +384,41 @@ macro_rules! bend_laws {
                 #[allow(unused_imports)]
                 use super::*;
 
-                $crate::__kani_unwind! { $d,
-                    #[kani::proof]
+                $crate::__kani_unwind! { [$d] [$($u)?]
+                    #[::kani::proof]
                     fn reflection() {
                         $crate::laws::reflection::<$ty>(&$crate::proof::any_bend::<$ty>($d));
                     }
                 }
 
-                $crate::__kani_unwind! { $d,
-                    #[kani::proof]
+                $crate::__kani_unwind! { [$d] [$($u)?]
+                    #[::kani::proof]
                     fn iso() {
                         $crate::laws::iso::<$ty>(&$crate::proof::any_bend::<$ty>($d));
                     }
                 }
 
-                $crate::__kani_unwind! { $d,
-                    #[kani::proof]
+                $crate::__kani_unwind! { [$d] [$($u)?]
+                    #[::kani::proof]
                     fn functor_identity() {
                         $crate::laws::functor_identity::<$ty>($crate::proof::any_bend::<$ty>($d));
+                    }
+                }
+
+                // The two laws below build their input without going through
+                // `map_layer` / `embed`, which `any_bend` relies on. A bug
+                // there could hide its own counterexamples from the laws above.
+                $crate::__kani_unwind! { [$d] [$($u)?]
+                    #[::kani::proof]
+                    fn map_layer_identity() {
+                        $crate::laws::map_layer_identity::<$ty, u8>(::kani::any());
+                    }
+                }
+
+                $crate::__kani_unwind! { [$d] [$($u)?]
+                    #[::kani::proof]
+                    fn project_embed() {
+                        $crate::laws::project_embed::<$ty>($crate::proof::any_layer::<$ty>($d));
                     }
                 }
             }
@@ -370,7 +428,8 @@ macro_rules! bend_laws {
 }
 
 /// Keeps its input only when `bend_laws` itself is built by `cargo kani`, so
-/// crates using the macros never test `cfg(kani)` (and need no `check-cfg`).
+/// the code `bend_laws!` expands to never tests `cfg(kani)` in your crate.
+/// (Your own `#[cfg(kani)]` items still need `check-cfg`; see the README.)
 #[cfg(kani)]
 #[doc(hidden)]
 #[macro_export]
@@ -384,20 +443,25 @@ macro_rules! __if_kani {
     ($($t:tt)*) => {};
 }
 
-/// Puts `#[kani::unwind(depth + 2)]` on an item. Kani's attribute only takes an
-/// integer literal, so the sum is looked up here.
+/// `[depth] [unwind?] item`: puts `#[kani::unwind(..)]` on the item, the given
+/// unwind or else `depth + 2`. Kani's attribute only takes an integer literal,
+/// so the sum is looked up here. With no item, only checks the arguments.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __kani_unwind {
-    (0, $($i:tt)*) => { #[kani::unwind(2)] $($i)* };
-    (1, $($i:tt)*) => { #[kani::unwind(3)] $($i)* };
-    (2, $($i:tt)*) => { #[kani::unwind(4)] $($i)* };
-    (3, $($i:tt)*) => { #[kani::unwind(5)] $($i)* };
-    (4, $($i:tt)*) => { #[kani::unwind(6)] $($i)* };
-    (5, $($i:tt)*) => { #[kani::unwind(7)] $($i)* };
-    (6, $($i:tt)*) => { #[kani::unwind(8)] $($i)* };
-    ($d:tt, $($i:tt)*) => {
-        compile_error!("bend_laws!: kani_depth must be an integer literal from 0 to 6");
+    ([$d:literal] [$u:literal] $(#[$a:meta] fn $f:ident() $b:block)?) => { $( #[$a] #[::kani::unwind($u)] fn $f() $b )? };
+    ([0] [] $(#[$a:meta] fn $f:ident() $b:block)?) => { $( #[$a] #[::kani::unwind(2)] fn $f() $b )? };
+    ([1] [] $(#[$a:meta] fn $f:ident() $b:block)?) => { $( #[$a] #[::kani::unwind(3)] fn $f() $b )? };
+    ([2] [] $(#[$a:meta] fn $f:ident() $b:block)?) => { $( #[$a] #[::kani::unwind(4)] fn $f() $b )? };
+    ([3] [] $(#[$a:meta] fn $f:ident() $b:block)?) => { $( #[$a] #[::kani::unwind(5)] fn $f() $b )? };
+    ([4] [] $(#[$a:meta] fn $f:ident() $b:block)?) => { $( #[$a] #[::kani::unwind(6)] fn $f() $b )? };
+    ([5] [] $(#[$a:meta] fn $f:ident() $b:block)?) => { $( #[$a] #[::kani::unwind(7)] fn $f() $b )? };
+    ([6] [] $(#[$a:meta] fn $f:ident() $b:block)?) => { $( #[$a] #[::kani::unwind(8)] fn $f() $b )? };
+    ([$($d:tt)*] [$($u:tt)*] $($i:tt)*) => {
+        compile_error!(
+            "bend_laws!: kani_depth must be an integer literal from 0 to 6, \
+             or any integer literal together with kani_unwind = <literal>"
+        );
     };
 }
 
