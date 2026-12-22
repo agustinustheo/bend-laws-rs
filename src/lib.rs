@@ -37,6 +37,8 @@ pub mod __private {
 }
 
 pub mod explore;
+#[cfg(kani)]
+pub mod proof;
 
 /// A recursive type described by its one-layer shape.
 pub trait Bend: Sized {
@@ -303,9 +305,19 @@ pub mod laws {
 /// ```ignore
 /// bend_laws! { tree_laws for Tree<u32>, samples = [grow(0), grow(3)] }
 /// ```
+///
+/// With `kani_depth = N`, it also generates a Kani proof harness per law
+/// (`cargo kani --tests`), checked on every value up to `N` levels deep
+/// (see [`proof::any_bend`](crate::proof)). The type's `Layer` must implement
+/// `kani::Arbitrary`, e.g. with `#[cfg_attr(kani, derive(kani::Arbitrary))]`
+/// on the `bend_type!`.
+///
+/// ```ignore
+/// bend_laws! { tree_laws for Tree<u32>, samples = [grow(0), grow(3)], kani_depth = 3 }
+/// ```
 #[macro_export]
 macro_rules! bend_laws {
-    ($m:ident for $ty:ty, samples = [$($s:expr),* $(,)?]) => {
+    ($m:ident for $ty:ty, samples = [$($s:expr),* $(,)?] $(,)?) => {
         #[cfg(test)]
         mod $m {
             use super::*;
@@ -314,6 +326,78 @@ macro_rules! bend_laws {
             #[test] fn iso() { $( $crate::laws::iso::<$ty>(&$s); )* }
             #[test] fn functor_identity() { $( $crate::laws::functor_identity::<$ty>($s); )* }
         }
+    };
+    ($m:ident for $ty:ty, samples = [$($s:expr),* $(,)?], kani_depth = $d:tt $(,)?) => {
+        #[allow(unused_imports)]
+        mod $m {
+            use super::*;
+
+            #[cfg(test)] #[test] fn reflection() { $( $crate::laws::reflection::<$ty>(&$s); )* }
+            #[cfg(test)] #[test] fn iso() { $( $crate::laws::iso::<$ty>(&$s); )* }
+            #[cfg(test)] #[test] fn functor_identity() { $( $crate::laws::functor_identity::<$ty>($s); )* }
+
+            // The same laws, for every value up to the depth bound. Expands
+            // to nothing outside `cargo kani`.
+            $crate::__if_kani! {
+            mod proofs {
+                #[allow(unused_imports)]
+                use super::*;
+
+                $crate::__kani_unwind! { $d,
+                    #[kani::proof]
+                    fn reflection() {
+                        $crate::laws::reflection::<$ty>(&$crate::proof::any_bend::<$ty>($d));
+                    }
+                }
+
+                $crate::__kani_unwind! { $d,
+                    #[kani::proof]
+                    fn iso() {
+                        $crate::laws::iso::<$ty>(&$crate::proof::any_bend::<$ty>($d));
+                    }
+                }
+
+                $crate::__kani_unwind! { $d,
+                    #[kani::proof]
+                    fn functor_identity() {
+                        $crate::laws::functor_identity::<$ty>($crate::proof::any_bend::<$ty>($d));
+                    }
+                }
+            }
+            }
+        }
+    };
+}
+
+/// Keeps its input only when `bend_laws` itself is built by `cargo kani`, so
+/// crates using the macros never test `cfg(kani)` (and need no `check-cfg`).
+#[cfg(kani)]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __if_kani {
+    ($($t:tt)*) => { $($t)* };
+}
+#[cfg(not(kani))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __if_kani {
+    ($($t:tt)*) => {};
+}
+
+/// Puts `#[kani::unwind(depth + 2)]` on an item. Kani's attribute only takes an
+/// integer literal, so the sum is looked up here.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __kani_unwind {
+    (0, $($i:tt)*) => { #[kani::unwind(2)] $($i)* };
+    (1, $($i:tt)*) => { #[kani::unwind(3)] $($i)* };
+    (2, $($i:tt)*) => { #[kani::unwind(4)] $($i)* };
+    (3, $($i:tt)*) => { #[kani::unwind(5)] $($i)* };
+    (4, $($i:tt)*) => { #[kani::unwind(6)] $($i)* };
+    (5, $($i:tt)*) => { #[kani::unwind(7)] $($i)* };
+    (6, $($i:tt)*) => { #[kani::unwind(8)] $($i)* };
+    ($d:tt, $($i:tt)*) => {
+        compile_error!("bend_laws!: kani_depth must be an integer literal from 0 to 6");
     };
 }
 

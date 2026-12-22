@@ -9,6 +9,7 @@ use scale_info::TypeInfo;
 
 bend_type! {
     #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, TypeInfo)]
+    #[cfg_attr(kani, derive(kani::Arbitrary))]
     mod tree: Tree<T> {
         Node { ~left, ~right },
         Leaf { value: T },
@@ -75,3 +76,8 @@ mod tests {
         assert_eq!(sum_fused(4), 4 * 16);
     }
 }
+
+// The laws on samples under `cargo test`, and for every tree up to depth 1
+// (any `u32` leaves) under `cargo kani -p no-std-check`. Proving the SCALE
+// round trip the same way is possible but slow: Kani has to model the codec.
+bend_laws::bend_laws! { tree_laws for Tree<u32>, samples = [grow(0), grow(4)], kani_depth = 1 }
