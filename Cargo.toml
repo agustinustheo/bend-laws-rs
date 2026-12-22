@@ -17,3 +17,7 @@ std = []
 
 [workspace]
 members = [".", "no-std-check"]
+
+# `cargo kani` sets `cfg(kani)`; see src/proof.rs.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

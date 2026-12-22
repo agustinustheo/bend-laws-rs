@@ -24,3 +24,11 @@ jobs:
         run: cargo test -p bend_laws --no-default-features
       - name: Build for a no_std target (core + alloc only)
         run: cargo build -p bend_laws -p no-std-check --no-default-features --target wasm32v1-none
+
+  kani:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: model-checking/kani-github-action@v1
+        with:
+          args: --workspace --tests

@@ -4,6 +4,7 @@ use bend_laws::{Bend, bend, bend_laws, bend_type, fold, laws};
 //   type Tree: Node { ~left, ~right } | Leaf { value }
 bend_type! {
     #[derive(Clone, Debug, PartialEq, Eq)]
+    #[cfg_attr(kani, derive(kani::Arbitrary))]
     mod tree: Tree<T> {
         Node { ~left, ~right },
         Leaf { value: T },
@@ -15,6 +16,7 @@ use tree::{Layer, Tree};
 //   type List: Cons { head, ~tail } | Nil
 bend_type! {
     #[derive(Clone, Debug, PartialEq, Eq)]
+    #[cfg_attr(kani, derive(kani::Arbitrary))]
     mod list: List<T> {
         Cons { head: T, ~tail },
         Nil {},
@@ -135,7 +137,7 @@ fn unlawful_fusion_is_caught() {
     );
 }
 
-bend_laws! { tree_laws for Tree<u32>, samples = [grow(0), grow(3), grow(7)] }
+bend_laws! { tree_laws for Tree<u32>, samples = [grow(0), grow(3), grow(7)], kani_depth = 2 }
 
 // ---- explore + finding! -------------------------------------------------
 
@@ -148,6 +150,7 @@ struct Counter {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 enum Op {
     Inc,
     Dec,
@@ -174,7 +177,9 @@ impl Machine for Counter {
         if (0..=3).contains(&n) {
             Ok(())
         } else {
-            Err(format!("counter at {n}, outside 0..=3"))
+            // A fixed message: Kani would have to model the formatter for
+            // `format!("{n}")` on a symbolic `n`.
+            Err("counter outside 0..=3".into())
         }
     }
 }
@@ -188,7 +193,7 @@ fn explore_finds_a_shortest_counterexample() {
         cx,
         Counterexample {
             trace: vec![Op::Dec],
-            violation: "counter at -1, outside 0..=3".into()
+            violation: "counter outside 0..=3".into()
         }
     );
     assert!(explore(&Counter { guard_zero: true }, 6).is_none());
@@ -220,4 +225,25 @@ fn open_finding_that_was_fixed_fails_loudly() {
 #[should_panic(expected = "TOY-004 regressed")]
 fn fixed_finding_that_regressed_fails_loudly() {
     bend_laws::check_finding("TOY-004", bend_laws::Status::Fixed, counter_law(false));
+}
+
+// ---- Kani: the same machine, proved (`cargo kani --tests`) ---------------
+
+#[cfg(kani)]
+mod counter_proofs {
+    use super::*;
+    use bend_laws::proof::{prove_bounded, prove_inductive};
+
+    #[kani::proof]
+    #[kani::unwind(7)]
+    #[kani::should_panic]
+    fn buggy_counter_breaks() {
+        prove_bounded(&Counter { guard_zero: false }, 6);
+    }
+
+    /// `explore` checks 6 steps; induction covers every trace length.
+    #[kani::proof]
+    fn guarded_counter_holds_forever() {
+        prove_inductive(&Counter { guard_zero: true });
+    }
 }

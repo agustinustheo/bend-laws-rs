@@ -72,7 +72,8 @@ Attributes on the type are copied to both generated enums, so SCALE derives (`En
 use bend_laws::explore::{explore, Machine};
 
 struct Counter;
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]   // lets Kani pick any `Op`
 enum Op { Inc, Dec }
 
 impl Machine for Counter {
@@ -84,12 +85,13 @@ impl Machine for Counter {
         Some(match a { Op::Inc => n + 1, Op::Dec => n - 1 })
     }
     fn check(&self, &n: &i32) -> Result<(), String> {
-        if n >= 0 { Ok(()) } else { Err(format!("counter at {n}")) }
+        if n >= 0 { Ok(()) } else { Err("counter below zero".into()) }
     }
 }
 
 let cx = explore(&Counter, 4).unwrap();
-assert_eq!(cx.violation, "counter at -1");   // trace: [Dec]
+assert_eq!(cx.trace, [Op::Dec]);
+assert_eq!(cx.violation, "counter below zero");
 ```
 
 `step` can call real code, for example dispatch a call in a mock runtime and replay the accepted actions, so the check runs on the implementation itself.
@@ -114,6 +116,52 @@ A fix therefore has to change the status, and from then on the test guards again
 
 Don't commit `open` reproducers of security bugs to a public repository: an `open` law is a working exploit until the fix is deployed. Keep those private and publish the law as `fixed` with the fix.
 
+## Proofs with Kani
+
+Tests check samples. [Kani](https://github.com/model-checking/kani) checks every value up to a bound, by compiling the code to a SAT problem. The same laws and machines can be checked both ways. The crate gains no dependency: `cargo kani` supplies the `kani` crate and sets `cfg(kani)`, and the `bend_laws::proof` module exists only then.
+
+```sh
+cargo install --locked kani-verifier && cargo kani setup   # once
+cargo kani --workspace --tests
+```
+
+**Laws for every value up to a depth.** Derive `kani::Arbitrary` under `cfg(kani)` (the attribute is copied to the generated `Layer`), and add `kani_depth`:
+
+```rust
+bend_type! {
+    #[derive(Clone, Debug, PartialEq)]
+    #[cfg_attr(kani, derive(kani::Arbitrary))]
+    mod tree: Tree<T> { Node { ~left, ~right }, Leaf { value: T } }
+}
+bend_laws! { tree_laws for Tree<u32>, samples = [grow(3)], kani_depth = 2 }
+```
+
+The `#[test]`s still run on the samples; `cargo kani` also proves `reflection`, `iso` and `functor_identity` for every tree of depth at most 2 and every `u32` in its leaves. `proof::any_bend::<T>(depth)` gives that symbolic value for your own harnesses. Cost grows quickly with depth: for the binary tree in `tests/tree.rs`, depth 2 takes 10 to 35 seconds per law, depth 3 about a minute.
+
+**Machines with every action value.** `explore` tries only the actions you list. `proof::prove_bounded` draws each action from `kani::any()`, so a value nobody lists is covered too. `proof::prove_inductive` proves the invariant holds initially and that any action from any state satisfying it keeps it, so it holds after any number of steps:
+
+```rust
+#[cfg(kani)]
+mod proofs {
+    use bend_laws::proof::{prove_bounded, prove_inductive};
+
+    #[kani::proof]
+    #[kani::unwind(5)]          // more than the depth
+    fn holds_for_4_steps() { prove_bounded(&Bank { buggy: false }, 4) }
+
+    #[kani::proof]
+    fn holds_forever() { prove_inductive(&Bank { buggy: false }) }
+}
+```
+
+`no-std-check/` does the same for a SCALE-encodable type in a `no_std` crate.
+
+`tests/vault.rs` has a cap check written with `wrapping_add`. `explore` passes it: no listed deposit triggers the wrap. Kani finds `Deposit(1)` then a deposit near `u32::MAX` in under a second, and proves the `checked_add` version for every trace length.
+
+Keep `check` messages fixed strings (`Err("balance over the cap".into())`). A `format!` of a symbolic value makes Kani model the formatter, which can run without finishing. Kani's counterexample shows the values anyway.
+
+Limits: a pass holds within the bound (except `prove_inductive`), and against Kani's model of Rust. An invariant can be true but not inductive: then `prove_inductive` fails on an unreachable state, and the fix is a stronger invariant. Kani does not model threads, so `fold_par` is not covered. Kani works best on pure transition logic; a whole mock runtime is usually too big, which is where `explore` remains the tool.
+
 ## How this relates to proptest
 
 This is property-based, state-machine testing with Bend's vocabulary. [`proptest`](https://crates.io/crates/proptest) and [`proptest-state-machine`](https://crates.io/crates/proptest-state-machine) are the mature tools for the same job. They give random, longer sequences with shrinking, saved regression files and comparison against a reference model. `explore` differs in being exhaustive within its bound, `no_std`, and dependency-free. Its limits: it only explores the actions you list, a clean run means "nothing found within the bound", and the search grows exponentially with depth.
@@ -124,6 +172,7 @@ This is property-based, state-machine testing with Bend's vocabulary. [`proptest
 cargo test --workspace                          # std
 cargo test -p bend_laws --no-default-features   # no std
 cargo build -p bend_laws -p no-std-check --no-default-features --target wasm32v1-none
+cargo kani --workspace --tests                  # proofs (needs Kani)
 ```
 
 ## License
