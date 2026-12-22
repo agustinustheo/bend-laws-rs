@@ -16,7 +16,6 @@ use tree::{Layer, Tree};
 //   type List: Cons { head, ~tail } | Nil
 bend_type! {
     #[derive(Clone, Debug, PartialEq, Eq)]
-    #[cfg_attr(kani, derive(kani::Arbitrary))]
     mod list: List<T> {
         Cons { head: T, ~tail },
         Nil {},

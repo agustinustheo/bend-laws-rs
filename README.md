@@ -125,6 +125,13 @@ cargo install --locked kani-verifier && cargo kani setup   # once
 cargo kani --workspace --tests
 ```
 
+Your own `#[cfg(kani)]` and `#[cfg_attr(kani, ...)]` items need `cfg(kani)` declared, or `rustc` warns about an unknown cfg:
+
+```toml
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+```
+
 **Laws for every value up to a depth.** Derive `kani::Arbitrary` under `cfg(kani)` (the attribute is copied to the generated `Layer`), and add `kani_depth`:
 
 ```rust
@@ -136,7 +143,7 @@ bend_type! {
 bend_laws! { tree_laws for Tree<u32>, samples = [grow(3)], kani_depth = 2 }
 ```
 
-The `#[test]`s still run on the samples; `cargo kani` also proves `reflection`, `iso` and `functor_identity` for every tree of depth at most 2 and every `u32` in its leaves. `proof::any_bend::<T>(depth)` gives that symbolic value for your own harnesses. Cost grows quickly with depth: for the binary tree in `tests/tree.rs`, depth 2 takes 10 to 35 seconds per law, depth 3 about a minute.
+The `#[test]`s still run on the samples; `cargo kani` also proves `reflection`, `iso` and `functor_identity` for every tree of depth at most 2 and every `u32` in its leaves. `any_bend` builds those trees with `map_layer` and `embed`, so a bug in them could hide its own counterexamples; two more harnesses, `map_layer_identity` and `project_embed`, check them on inputs not built that way. `proof::any_bend::<T>(depth)` gives that symbolic value for your own harnesses. Cost grows quickly with depth: for the binary tree in `tests/tree.rs`, depth 2 takes 10 to 35 seconds per law, depth 3 minutes. `kani_depth` is 0 to 6, and each harness gets `#[kani::unwind(depth + 2)]`. That bound covers every loop in the harness, so a type whose fields loop when compared or cloned (an array, a `Vec`) needs `kani_unwind = <n>` as well (more than 32 for `Tree<[u32; 8]>`: comparing it loops over 32 bytes).
 
 **Machines with every action value.** `explore` tries only the actions you list. `proof::prove_bounded` draws each action from `kani::any()`, so a value nobody lists is covered too. `proof::prove_inductive` proves the invariant holds initially and that any action from any state satisfying it keeps it, so it holds after any number of steps:
 
@@ -158,7 +165,11 @@ mod proofs {
 
 `tests/vault.rs` has a cap check written with `wrapping_add`. `explore` passes it: no listed deposit triggers the wrap. Kani finds `Deposit(1)` then a deposit near `u32::MAX` in under a second, and proves the `checked_add` version for every trace length.
 
-Keep `check` messages fixed strings (`Err("balance over the cap".into())`). A `format!` of a symbolic value makes Kani model the formatter, which can run without finishing. Kani's counterexample shows the values anyway.
+Keep `check` messages fixed strings (`Err("balance over the cap".into())`). A `format!` of a symbolic value makes Kani model the formatter, which can run without finishing. To see the values of a failing run, use `cargo kani -Z concrete-playback --concrete-playback=print`.
+
+`#[kani::should_panic]` passes on any panic, overflow included, so check once without it that the failure is the invariant. `prove_bounded` and `prove_inductive` report a cover, "some action is accepted", so a machine that rejects everything is visible.
+
+A pass assumes every value is reachable through `kani::any()` (true for a derived `Arbitrary`) and that the type has a non-recursive variant. `src/proof.rs` explains both. `kani::cover!` checks that a harness reaches a case.
 
 Limits: a pass holds within the bound (except `prove_inductive`), and against Kani's model of Rust. An invariant can be true but not inductive: then `prove_inductive` fails on an unreachable state, and the fix is a stronger invariant. Kani does not model threads, so `fold_par` is not covered. Kani works best on pure transition logic; a whole mock runtime is usually too big, which is where `explore` remains the tool.
 
